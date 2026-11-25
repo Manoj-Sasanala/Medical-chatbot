@@ -28,6 +28,7 @@ A Medical AI Chatbot built using Flask, LangChain concepts, Pinecone Vector Data
 
 ## Project Architecture
 
+```text
 User Question
 ↓
 Embedding Generation
@@ -39,6 +40,13 @@ Relevant Context Retrieval
 LLM Response Generation
 ↓
 Chatbot Response
+```
+
+---
+
+## Dataset
+
+Place your medical PDF inside the `data/` folder before running the project.
 
 ---
 
@@ -50,9 +58,6 @@ Chatbot Response
 git clone https://github.com/Manoj-Sasanala/Medical-chatbot
 cd Medical-chatbot
 ```
-## Dataset
-
-Place your medical PDF inside the `data/` folder before running the project.
 
 ### 2. Create Virtual Environment
 
@@ -60,10 +65,16 @@ Place your medical PDF inside the `data/` folder before running the project.
 python -m venv venv
 ```
 
-### 3. Activate Virtual Environment (Windows)
+### 3. Activate Virtual Environment
 
+**Windows:**
 ```bash
 .\venv\Scripts\activate
+```
+
+**macOS / Linux:**
+```bash
+source venv/bin/activate
 ```
 
 ### 4. Install Dependencies
