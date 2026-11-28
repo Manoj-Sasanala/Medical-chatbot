@@ -85,7 +85,11 @@ pip install -r requirements.txt
 
 ### 5. Setup Environment Variables
 
-Create a `.env` file in the root directory and add your API keys:
+Copy `.env.example` to `.env` in the root directory and add your API keys:
+
+```bash
+cp .env.example .env
+```
 
 ```env
 PINECONE_API_KEY=your_key
@@ -96,4 +100,20 @@ DEEPSEEK_API_KEY=your_key
 
 ```bash
 python app.py
+```
+
+---
+
+## Project Structure
+
+```text
+Medical-chatbot/
+├── app.py              # Flask web application and chat route
+├── src/
+│   └── helper.py       # PDF loading, embeddings, Pinecone search, and LLM response
+├── templates/
+│   └── index.html      # Chat UI template
+├── static/             # Static assets
+├── .env.example        # Environment variable template
+└── requirements.txt    # Python dependencies
 ```
