@@ -1,6 +1,6 @@
 # Medical RAG Chatbot
 
-A Medical AI Chatbot built using Flask, LangChain concepts, Pinecone Vector Database, HuggingFace Embeddings, and DeepSeek LLM API.
+A Medical AI Chatbot built using FastAPI, LangChain concepts, Pinecone Vector Database, HuggingFace Embeddings, and DeepSeek LLM API.
 
 ## Features
 
@@ -17,7 +17,7 @@ A Medical AI Chatbot built using Flask, LangChain concepts, Pinecone Vector Data
 ## Tech Stack
 
 - Python
-- Flask
+- FastAPI & Uvicorn
 - Pinecone
 - HuggingFace Embeddings
 - DeepSeek API
@@ -99,8 +99,9 @@ DEEPSEEK_API_KEY=your_key
 ### 6. Run Project
 
 ```bash
-python app.py
+uvicorn app:app --reload
 ```
+*(Or run `python app.py` — the server starts at `http://127.0.0.1:8000`, with interactive API docs at `/docs`.)*
 
 ---
 
@@ -108,7 +109,7 @@ python app.py
 
 ```text
 Medical-chatbot/
-├── app.py              # Flask web application and chat route
+├── app.py              # FastAPI web application and chat routes
 ├── src/
 │   └── helper.py       # PDF loading, embeddings, Pinecone search, and LLM response
 ├── templates/
