@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
 import uvicorn
 
 from src.helper import (
@@ -21,10 +22,33 @@ chat_history = []
 last_topic = ""
 
 
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, description="Medical question to answer")
+
+
+class ChatResponse(BaseModel):
+    question: str
+    response: str
+
+
 @lru_cache(maxsize=1)
 def get_embeddings():
     """Load and cache the HuggingFace embeddings model on first use."""
     return download_hugging_face_embeddings()
+
+
+def answer_question(question: str) -> str:
+    """Resolve follow-up context, retrieve top-k docs, and generate an answer."""
+    global last_topic
+
+    if len(question.split()) < 5 and last_topic:
+        query = f"{question} about {last_topic}"
+    else:
+        query = question
+        last_topic = question
+
+    results = search_query(query, get_embeddings())
+    return generate_response(query, results)
 
 
 @app.get("/health")
@@ -43,18 +67,7 @@ async def home(request: Request):
 
 @app.post("/", response_class=HTMLResponse)
 async def ask_question(request: Request, question: str = Form(...)):
-    global last_topic
-
-    # Simple memory improvement
-    if len(question.split()) < 5 and last_topic:
-        query = f"{question} about {last_topic}"
-    else:
-        query = question
-        last_topic = question
-
-    results = search_query(query, get_embeddings())
-    response = generate_response(query, results)
-
+    response = answer_question(question)
     chat_history.append({
         "question": question,
         "response": response,
@@ -65,6 +78,12 @@ async def ask_question(request: Request, question: str = Form(...)):
         name="index.html",
         context={"chat_history": chat_history},
     )
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+async def chat_api(payload: ChatRequest):
+    response = answer_question(payload.question)
+    return ChatResponse(question=payload.question, response=response)
 
 
 if __name__ == "__main__":

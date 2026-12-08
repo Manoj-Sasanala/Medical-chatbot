@@ -12,7 +12,7 @@ def load_pdf(data):
 
     documents = loader.load()
 
-    text_splitter = RecursiveCharacterTextSplitter(
+    text_splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
         chunk_size=500,
         chunk_overlap=20
     )
