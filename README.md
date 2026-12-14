@@ -103,18 +103,38 @@ uvicorn app:app --reload
 ```
 *(Or run `python app.py` — the server starts at `http://127.0.0.1:8000`, with interactive API docs at `/docs`.)*
 
+### 7. Run Tests
+
+```bash
+python -m unittest tests/test_app.py -v
+```
+
+---
+
+## API Endpoints
+
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Service health check (`{"status": "ok"}`) |
+| `GET` | `/` | Renders the chat web UI |
+| `POST` | `/` | Submits a question via form and renders updated chat history |
+| `POST` | `/api/chat` | JSON endpoint with Pydantic validation (`{"question": "..."}`) |
+
 ---
 
 ## Project Structure
 
 ```text
 Medical-chatbot/
-├── app.py              # FastAPI web application and chat routes
+├── app.py              # FastAPI web application, UI routes, and /api/chat
 ├── src/
-│   └── helper.py       # PDF loading, embeddings, Pinecone search, and LLM response
+│   └── helper.py       # PDF loading (500-token chunking), embeddings, Pinecone, DeepSeek
+├── tests/
+│   └── test_app.py     # Unit tests for FastAPI routes and Pydantic validation
 ├── templates/
 │   └── index.html      # Chat UI template
 ├── static/             # Static assets
+├── Dockerfile          # Container image for deployment (port 7860)
 ├── .env.example        # Environment variable template
 └── requirements.txt    # Python dependencies
 ```
