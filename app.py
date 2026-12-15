@@ -1,12 +1,11 @@
-from collections import OrderedDict, deque
 from functools import lru_cache
 import hashlib
 import hmac
 import logging
 import os
+from pathlib import Path
 import secrets
 import threading
-import time
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -19,6 +18,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 import uvicorn
 
+from src.chat_store import ChatStore
 from src.helper import (
     download_hugging_face_embeddings,
     generate_response,
@@ -30,13 +30,26 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 MAX_QUESTION_LEN = 1000
-MAX_SESSIONS = 1000
-MAX_HISTORY_PER_SESSION = 20
-SESSION_TTL_SECONDS = 3600
+SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600  # 30 days
 SESSION_COOKIE_NAME = "mc_session"
 
-# Ephemeral fallback secret for local dev when SESSION_SECRET is unset
-_SESSION_SECRET = (os.getenv("SESSION_SECRET") or secrets.token_hex(32)).encode("utf-8")
+
+def _load_or_create_session_secret() -> bytes:
+    env_secret = (os.getenv("SESSION_SECRET") or "").strip()
+    if env_secret:
+        return env_secret.encode("utf-8")
+    secret_file = Path(os.getenv("CHAT_DB_PATH", "data/chat_history.db")).parent / ".session_secret"
+    secret_file.parent.mkdir(parents=True, exist_ok=True)
+    if secret_file.exists():
+        stored = secret_file.read_text(encoding="utf-8").strip()
+        if stored:
+            return stored.encode("utf-8")
+    generated = secrets.token_hex(32)
+    secret_file.write_text(generated, encoding="utf-8")
+    return generated.encode("utf-8")
+
+
+_SESSION_SECRET = _load_or_create_session_secret()
 ENABLE_DOCS = os.getenv("ENABLE_DOCS", "true").lower() == "true"
 
 app = FastAPI(
@@ -53,8 +66,7 @@ _jinja_env = Environment(
 )
 templates = Jinja2Templates(env=_jinja_env)
 
-_sessions_lock = threading.Lock()
-_sessions: OrderedDict[str, dict] = OrderedDict()
+chat_store = ChatStore()
 _embeddings_lock = threading.Lock()
 
 
@@ -66,6 +78,11 @@ class ChatRequest(BaseModel):
         min_length=1,
         max_length=MAX_QUESTION_LEN,
         description="Medical question to answer",
+    )
+    conversation_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional conversation ID to continue",
     )
     prior_topic: str | None = Field(
         default=None,
@@ -93,6 +110,8 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     question: str
     response: str
+    conversation_id: str | None = None
+    title: str | None = None
 
 
 @lru_cache(maxsize=1)
@@ -121,34 +140,24 @@ def _verify_session_cookie(cookie_val: str | None) -> str | None:
     return None
 
 
-def _get_or_create_session(request: Request) -> tuple[str, dict, bool]:
-    """Return (session_id, session_dict, is_new) with bounded LRU+TTL eviction."""
-    now = time.monotonic()
-    raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
-    session_id = _verify_session_cookie(raw_cookie)
+def _csrf_for_session(session_id: str) -> str:
+    return hmac.new(_SESSION_SECRET, f"csrf:{session_id}".encode("utf-8"), hashlib.sha256).hexdigest()
 
-    with _sessions_lock:
-        expired = [k for k, v in _sessions.items() if now - v["updated_at"] > SESSION_TTL_SECONDS]
-        for k in expired:
-            _sessions.pop(k, None)
 
-        if session_id and session_id in _sessions:
-            _sessions.move_to_end(session_id)
-            session = _sessions[session_id]
-            session["updated_at"] = now
-            return session_id, session, False
+def _get_or_create_session(request: Request) -> tuple[str, bool]:
+    existing = _verify_session_cookie(request.cookies.get(SESSION_COOKIE_NAME))
+    if existing:
+        return existing, False
+    return secrets.token_urlsafe(32), True
 
-        new_id = secrets.token_urlsafe(32)
-        session = {
-            "history": deque(maxlen=MAX_HISTORY_PER_SESSION),
-            "last_topic": "",
-            "csrf_token": secrets.token_urlsafe(32),
-            "updated_at": now,
-        }
-        _sessions[new_id] = session
-        while len(_sessions) > MAX_SESSIONS:
-            _sessions.popitem(last=False)
-        return new_id, session, True
+
+def _require_csrf(request: Request, session_id: str, is_new: bool, token: str | None) -> None:
+    sec_fetch_site = request.headers.get("sec-fetch-site")
+    if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+        raise HTTPException(status_code=403, detail="Cross-site request blocked.")
+    expected = _csrf_for_session(session_id)
+    if is_new or not token or not hmac.compare_digest(token, expected):
+        raise HTTPException(status_code=403, detail="Invalid or missing CSRF token.")
 
 
 def _set_session_cookie(response, request: Request, session_id: str) -> None:
@@ -159,7 +168,7 @@ def _set_session_cookie(response, request: Request, session_id: str) -> None:
         httponly=True,
         samesite="lax",
         secure=is_https,
-        max_age=SESSION_TTL_SECONDS,
+        max_age=SESSION_MAX_AGE_SECONDS,
     )
 
 
@@ -242,18 +251,29 @@ async def health():
 
 
 @app.get("/", response_class=HTMLResponse)
-async def home(request: Request):
-    session_id, session, is_new = _get_or_create_session(request)
-    with _sessions_lock:
-        history_snapshot = list(session["history"])
-        csrf_token = session["csrf_token"]
+async def home(request: Request, chat: str | None = None):
+    session_id, is_new = _get_or_create_session(request)
+    conversations = chat_store.list_conversations(session_id)
+
+    active_conv = None
+    if chat:
+        active_conv = chat_store.get_conversation(session_id, chat)
+    elif conversations:
+        active_conv = chat_store.get_conversation(session_id, conversations[0]["id"])
+
+    messages = active_conv["messages"] if active_conv else []
+    active_conversation_id = active_conv["id"] if active_conv else ""
+    active_title = active_conv["title"] if active_conv else "New Chat"
 
     response = templates.TemplateResponse(
         request=request,
         name="index.html",
         context={
-            "chat_history": history_snapshot,
-            "csrf_token": csrf_token,
+            "conversations": conversations,
+            "active_conversation_id": active_conversation_id,
+            "active_title": active_title,
+            "messages": messages,
+            "csrf_token": _csrf_for_session(session_id),
             "error_message": None,
         },
     )
@@ -266,51 +286,116 @@ async def home(request: Request):
 async def ask_question(
     request: Request,
     question: str = Form(..., min_length=1, max_length=MAX_QUESTION_LEN),
+    conversation_id: str = Form(default=""),
     csrf_token: str = Form(default=""),
 ):
-    sec_fetch_site = request.headers.get("sec-fetch-site")
-    if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
-        raise HTTPException(status_code=403, detail="Cross-site request blocked.")
-
-    session_id, session, is_new = _get_or_create_session(request)
-    with _sessions_lock:
-        expected_csrf = session["csrf_token"]
-        prior_topic = session["last_topic"]
-
-    if is_new or not csrf_token or not hmac.compare_digest(csrf_token, expected_csrf):
-        raise HTTPException(status_code=403, detail="Invalid or missing CSRF token.")
+    session_id, is_new = _get_or_create_session(request)
+    _require_csrf(request, session_id, is_new, csrf_token)
 
     cleaned_question = _normalize_question(question)
+    active_conv = chat_store.get_conversation(session_id, conversation_id) if conversation_id else None
+    prior_topic = active_conv["last_topic"] if active_conv else ""
+
     error_message = None
     try:
         answer, next_topic = await run_in_threadpool(answer_question, cleaned_question, prior_topic)
-        with _sessions_lock:
-            session["last_topic"] = next_topic
-            session["history"].append({"question": cleaned_question, "response": answer})
+        saved = chat_store.append_turn(
+            session_id=session_id,
+            conversation_id=active_conv["id"] if active_conv else None,
+            question=cleaned_question,
+            answer=answer,
+            next_topic=next_topic,
+        )
+        conversation_id = saved["conversation_id"]
     except HTTPException as exc:
         error_message = exc.detail
 
-    with _sessions_lock:
-        history_snapshot = list(session["history"])
-        current_csrf = session["csrf_token"]
+    conversations = chat_store.list_conversations(session_id)
+    current_conv = chat_store.get_conversation(session_id, conversation_id) if conversation_id else None
 
-    status_code = 503 if error_message else 200
-    response = templates.TemplateResponse(
+    return templates.TemplateResponse(
         request=request,
         name="index.html",
         context={
-            "chat_history": history_snapshot,
-            "csrf_token": current_csrf,
+            "conversations": conversations,
+            "active_conversation_id": current_conv["id"] if current_conv else "",
+            "active_title": current_conv["title"] if current_conv else "New Chat",
+            "messages": current_conv["messages"] if current_conv else [],
+            "csrf_token": _csrf_for_session(session_id),
             "error_message": error_message,
         },
-        status_code=status_code,
+        status_code=503 if error_message else 200,
     )
+
+
+@app.get("/api/conversations")
+async def list_conversations(request: Request):
+    session_id, is_new = _get_or_create_session(request)
+    conversations = chat_store.list_conversations(session_id)
+    response = JSONResponse({"conversations": conversations})
+    if is_new:
+        _set_session_cookie(response, request, session_id)
     return response
 
 
+@app.post("/api/conversations")
+async def create_conversation(request: Request):
+    session_id, is_new = _get_or_create_session(request)
+    _require_csrf(request, session_id, is_new, request.headers.get("x-csrf-token"))
+    conv = chat_store.create_conversation(session_id)
+    return {"conversation": conv}
+
+
+@app.get("/api/conversations/{conversation_id}")
+async def get_conversation(request: Request, conversation_id: str):
+    session_id = _verify_session_cookie(request.cookies.get(SESSION_COOKIE_NAME))
+    if not session_id:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    conv = chat_store.get_conversation(session_id, conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return {"conversation": conv}
+
+
+@app.delete("/api/conversations/{conversation_id}")
+async def delete_conversation(request: Request, conversation_id: str):
+    session_id, is_new = _get_or_create_session(request)
+    _require_csrf(request, session_id, is_new, request.headers.get("x-csrf-token"))
+    deleted = chat_store.delete_conversation(session_id, conversation_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return {"deleted": True, "id": conversation_id}
+
+
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat_api(payload: ChatRequest):
-    answer, _ = await run_in_threadpool(answer_question, payload.question, payload.prior_topic)
+async def chat_api(request: Request, payload: ChatRequest):
+    session_id = _verify_session_cookie(request.cookies.get(SESSION_COOKIE_NAME))
+    prior_topic = payload.prior_topic
+    active_conv = None
+
+    if session_id:
+        if payload.conversation_id:
+            active_conv = chat_store.get_conversation(session_id, payload.conversation_id)
+        if active_conv and not prior_topic:
+            prior_topic = active_conv["last_topic"]
+
+    answer, next_topic = await run_in_threadpool(answer_question, payload.question, prior_topic)
+
+    if session_id:
+        saved = chat_store.append_turn(
+            session_id=session_id,
+            conversation_id=active_conv["id"] if active_conv else None,
+            question=payload.question,
+            answer=answer,
+            next_topic=next_topic,
+        )
+        return ChatResponse(
+            question=payload.question,
+            response=answer,
+            conversation_id=saved["conversation_id"],
+            title=saved["title"],
+        )
+
     return ChatResponse(question=payload.question, response=answer)
 
 
