@@ -7,10 +7,12 @@ A Medical AI Chatbot built using FastAPI, LangChain concepts, Pinecone Vector Da
 - Medical question answering
 - PDF-based knowledge retrieval
 - Semantic search using vector embeddings
-- Conversational chatbot UI
+- Conversational chatbot UI with persistent ChatGPT-style sidebar
+- Saved per-session chat history (SQLite) with create/switch/delete support
 - Retrieval-Augmented Generation (RAG)
 - Pinecone vector database integration
 - DeepSeek API integration
+- Security hardening (signed `HttpOnly` sessions, CSRF protection, strict CSP, prompt-delimiter framing, non-root Docker)
 
 ---
 
@@ -22,7 +24,8 @@ A Medical AI Chatbot built using FastAPI, LangChain concepts, Pinecone Vector Da
 - HuggingFace Embeddings
 - DeepSeek API
 - LangChain
-- HTML/CSS
+- SQLite (persistent chat history)
+- HTML/CSS/JavaScript
 
 ---
 
@@ -116,9 +119,13 @@ python -m unittest tests/test_app.py -v
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/health` | Service health check (`{"status": "ok"}`) |
-| `GET` | `/` | Renders the chat web UI |
-| `POST` | `/` | Submits a question via form and renders updated chat history |
-| `POST` | `/api/chat` | JSON endpoint with Pydantic validation (`{"question": "..."}`) |
+| `GET` | `/` | Renders the chat web UI with saved conversation sidebar |
+| `POST` | `/` | Submits a question via CSRF-protected form and persists the turn |
+| `POST` | `/api/chat` | JSON endpoint with Pydantic validation (`question`, optional `conversation_id` / `prior_topic`) |
+| `GET` | `/api/conversations` | Lists saved conversations for the current session |
+| `POST` | `/api/conversations` | Creates a new blank conversation (CSRF-protected) |
+| `GET` | `/api/conversations/{id}` | Loads messages for a saved conversation owned by the session |
+| `DELETE` | `/api/conversations/{id}` | Deletes a saved conversation (CSRF-protected) |
 
 ---
 
@@ -126,15 +133,19 @@ python -m unittest tests/test_app.py -v
 
 ```text
 Medical-chatbot/
-├── app.py              # FastAPI web application, UI routes, and /api/chat
+├── app.py              # FastAPI app, session/CSRF/CSP middleware, UI & API routes
 ├── src/
-│   └── helper.py       # PDF loading (500-token chunking), embeddings, Pinecone, DeepSeek
+│   ├── helper.py       # Hardened PDF loading (500-token chunking), embeddings, Pinecone, DeepSeek
+│   └── chat_store.py   # Thread-safe SQLite store for per-session conversations
 ├── tests/
-│   └── test_app.py     # Unit tests for FastAPI routes and Pydantic validation
+│   └── test_app.py     # Unit tests for security controls, routes, and chat history CRUD
 ├── templates/
-│   └── index.html      # Chat UI template
-├── static/             # Static assets
-├── Dockerfile          # Container image for deployment (port 7860)
+│   └── index.html      # ChatGPT-style sidebar and chat UI template
+├── static/
+│   ├── styles.css      # External stylesheet (CSP-compliant)
+│   └── app.js          # Sidebar, chat switching, delete & fetch handling (CSP-compliant)
+├── Dockerfile          # Hardened non-root container image (port 7860)
+├── .dockerignore       # Build-context exclusions
 ├── .env.example        # Environment variable template
 └── requirements.txt    # Python dependencies
 ```
