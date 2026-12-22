@@ -1,5 +1,7 @@
 # Medical RAG Chatbot
 
+[![CI](https://github.com/Manoj-Sasanala/Medical-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/Manoj-Sasanala/Medical-chatbot/actions/workflows/ci.yml)
+
 A Medical AI Chatbot built using FastAPI, LangChain concepts, Pinecone Vector Database, HuggingFace Embeddings, and DeepSeek LLM API.
 
 ## Features
@@ -144,6 +146,8 @@ Medical-chatbot/
 ├── static/
 │   ├── styles.css      # External stylesheet (CSP-compliant)
 │   └── app.js          # Sidebar, chat switching, delete & fetch handling (CSP-compliant)
+├── .github/workflows/
+│   └── ci.yml          # GitHub Actions CI running unit tests on push and PR
 ├── Dockerfile          # Hardened non-root container image (port 7860)
 ├── .dockerignore       # Build-context exclusions
 ├── .env.example        # Environment variable template
