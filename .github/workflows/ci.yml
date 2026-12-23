@@ -25,4 +25,4 @@ jobs:
           pip install fastapi httpx jinja2 pydantic python-dotenv python-multipart uvicorn
 
       - name: Run unit tests
-        run: python -m unittest tests/test_app.py -v
+        run: python -m unittest discover -s tests -v
